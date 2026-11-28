@@ -1,0 +1,4 @@
+config KSHIM_TOUCH_NVT_NT36523
+    bool "Novatek NT36523 SPI touchscreen (Xiaomi Pad 5 Pro / elish CSOT)"
+    depends on KSHIM_TOUCH
+    default n
