@@ -63,21 +63,33 @@ int kshim_qcom_reboot_parse(const void *fdt,
         fdt_node_check_compatible(fdt, 0, "xiaomi,elish"))
         return KSHIM_QCOM_REBOOT_UNSUPPORTED;
 
+    kshim_qcom_reboot_spmi_detail = 101;
     int scm = unique_compatible(fdt, "qcom,scm");
-    if (scm < 0) return KSHIM_QCOM_REBOOT_INVALID_DT;
-    const fdt32_t *p = fdt_getprop(fdt, scm, "qcom,dload-mode", &length);
-    if (!p || length != 8) return KSHIM_QCOM_REBOOT_INVALID_DT;
-    int syscon = dt_phandle(fdt, fdt32_to_cpu(p[0]));
-    uint32_t offset = fdt32_to_cpu(p[1]);
-    struct dt_range range;
-    if (syscon < 0 || !enabled_ancestors(fdt, syscon) ||
-        fdt_node_check_compatible(fdt, syscon, "syscon") ||
-        dt_reg(fdt, syscon, 0, &range) || !range.base ||
-        (range.base & 3U) || (offset & 3U) ||
-        range.base > UINT64_MAX - offset ||
-        !dt_contains(range, range.base + offset, 4))
+    const fdt32_t *p = (scm >= 0) ? fdt_getprop(fdt, scm, "qcom,dload-mode", &length) : NULL;
+    uint32_t offset = 0;
+    if (p && length == 8) {
+        int syscon = dt_phandle(fdt, fdt32_to_cpu(p[0]));
+        offset = fdt32_to_cpu(p[1]);
+        struct dt_range range;
+        if (syscon < 0 || !enabled_ancestors(fdt, syscon) ||
+            fdt_node_check_compatible(fdt, syscon, "syscon") ||
+            dt_reg(fdt, syscon, 0, &range) || !range.base ||
+            (range.base & 3U) || (offset & 3U) ||
+            range.base > UINT64_MAX - offset ||
+            !dt_contains(range, range.base + offset, 4)) {
+            kshim_qcom_reboot_spmi_detail = 103;
+            return KSHIM_QCOM_REBOOT_INVALID_DT;
+        }
+        parsed.dload_address = range.base + offset;
+    } else if (!fdt_node_check_compatible(fdt, 0, "qcom,kona") ||
+               !fdt_node_check_compatible(fdt, 0, "qcom,kona-mtp") ||
+               !fdt_node_check_compatible(fdt, 0, "qcom,sm8250") ||
+               !fdt_node_check_compatible(fdt, 0, "xiaomi,elish")) {
+        parsed.dload_address = 0x01FD3000ULL; /* SM8250 TCSR_BOOT_MISC_DETECT */
+    } else {
+        kshim_qcom_reboot_spmi_detail = 102;
         return KSHIM_QCOM_REBOOT_INVALID_DT;
-    parsed.dload_address = range.base + offset;
+    }
 
     int reason = unique_compatible(fdt, "qcom,reboot-reason");
     if (reason >= 0) {
@@ -126,16 +138,27 @@ int kshim_qcom_reboot_parse(const void *fdt,
         parsed.reason_shift = 1;
         parsed.reason_mask = 0xfe;
     } else {
-        /* SM8250 (PM8150 / qcom,pm8998-pon): PON_SOFT_RB_SPARE at base + 0x8f */
-        int pon = unique_compatible(fdt, "qcom,pm8998-pon");
-        if (pon < 0 || kshim_dt_spmi_identity(fdt, pon, &parsed.controller,
-                                              &parsed.bus, &parsed.sid))
-            return KSHIM_QCOM_REBOOT_INVALID_DT;
+        /* SM8250 (PM8150): match mainline qcom,pm8998-pon or downstream qcom,qpnp-power-on on SID 0 */
+        const char *pon_compats[] = {"qcom,pm8998-pon", "qcom,qpnp-power-on"};
+        int pon = -1;
+        for (unsigned ci = 0; ci < 2 && pon < 0; ++ci) {
+            for (int n = fdt_node_offset_by_compatible(fdt, -1, pon_compats[ci]); n >= 0;
+                 n = fdt_node_offset_by_compatible(fdt, n, pon_compats[ci])) {
+                uint8_t ctrl = 0, bus = 0, sid = 0;
+                if (!enabled_ancestors(fdt, n)) continue;
+                if (kshim_dt_spmi_identity(fdt, n, &ctrl, &bus, &sid)) continue;
+                pon = n;
+                parsed.controller = ctrl;
+                parsed.bus = bus;
+                parsed.sid = sid;
+                if (sid == 0) break;
+            }
+        }
+        if (pon < 0) { kshim_qcom_reboot_spmi_detail = 104; return KSHIM_QCOM_REBOOT_INVALID_DT; }
         p = fdt_getprop(fdt, pon, "reg", &length);
-        if (!p || length < 4) return KSHIM_QCOM_REBOOT_INVALID_DT;
+        if (!p || length < 4) { kshim_qcom_reboot_spmi_detail = 105; return KSHIM_QCOM_REBOOT_INVALID_DT; }
         uint32_t base = fdt32_to_cpu(p[0]);
-        if (!base || base > UINT16_MAX - 0xffU)
-            return KSHIM_QCOM_REBOOT_INVALID_DT;
+        if (!base || base > UINT16_MAX - 0xffU) { kshim_qcom_reboot_spmi_detail = 106; return KSHIM_QCOM_REBOOT_INVALID_DT; }
         parsed.sdam_base = (uint16_t)base;
         parsed.sdam_size = 0x100U;
         parsed.reason_address = (uint16_t)(base + 0x8fU);
