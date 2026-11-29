@@ -16,7 +16,7 @@ static bool align_linux_offset(
   if (minimum > SIZE_MAX - adjustment)
     return false;
   *result = minimum + adjustment;
-  return (*result & (alignment - 1)) == 0;
+  return ((*result & mask) == requiredResidue);
 }
 
 static bool load_file(FileContent *file)
