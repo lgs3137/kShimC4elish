@@ -1312,6 +1312,26 @@ static void settings_resolve_default(struct menu_selection *menu)
                 caller == menu->initial_caller) {
                 menu->original_initial = caller;
                 menu->default_ok = 1;
+                return;
+            }
+
+            /* A UEFI FreeExec payload is a valid manifest-selected boot
+             * target, but it is intentionally not part of the Android/Linux
+             * boot-settings candidate list.  When the packer explicitly sets
+             * default_entry to this UEFI row, allow that exact row to auto-boot.
+             * Require a unique UEFI role so an ambiguous firmware menu can
+             * never be selected accidentally. */
+            if (menu->caller_roles &&
+                menu->caller_roles[menu->initial_caller] == KSHIM_MENU_ROLE_UEFI) {
+                size_t i, uefi_matches = 0;
+                for (i = 0; i < menu->caller_count; ++i) {
+                    if (menu->caller_roles[i] == KSHIM_MENU_ROLE_UEFI)
+                        ++uefi_matches;
+                }
+                if (uefi_matches == 1) {
+                    menu->original_initial = menu->initial_caller;
+                    menu->default_ok = 1;
+                }
             }
             return;
         }
